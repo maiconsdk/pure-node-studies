@@ -1,0 +1,9 @@
+{
+  "scripts": {
+    "client": "node --env-file=.env --watch client.mjs",
+    "server": "node --env-file=.env --watch server.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^25.0.10"
+  }
+}
