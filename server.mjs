@@ -1,11 +1,21 @@
 import { createServer } from "node:http";
-import fs from "node:fs/promises";
 import { Router } from "./src/Router.mjs";
 import { customRequest } from "./src/customRequest.mjs";
 import { customResponse } from "./src/customResponse.mjs";
-import { dirExists } from "./src/helpers/dirExists.mjs";
+import { dbConnection } from "./src/database/database.mjs";
 
 const router = new Router();
+
+const db = dbConnection();
+
+db.exec(/*sql*/ `
+  CREATE TABLE IF NOT EXISTS "products" (
+    "id" INTEGER PRIMARY KEY,
+    "name" TEXT NOT NULL,
+    "slug" TEXT UNIQUE NOT NULL,
+    "price" FLOAT NOT NULL
+  )
+`);
 
 const app = createServer(async (request, response) => {
   const req = await customRequest(request);
@@ -22,106 +32,95 @@ const app = createServer(async (request, response) => {
   return;
 });
 
-const createProduct = async (req, res) => {
-  const body = req.body || null;
-
-  if (!body || Object.keys(body).length === 0) {
-    res.status(400).json({
-      message: "Nenhum dado foi enviado.",
-    });
-
-    return;
-  }
-
-  const currentDirExists = await dirExists(
-    `./storage/products/${req.body.category}`,
-  );
-
-  if (!currentDirExists) {
-    try {
-      await fs.mkdir(`./storage/products/${req.body.category}`, {
-        recursive: true,
-      });
-    } catch (error) {
-      res.status(500).json({
-        message: `Erro ao tentar criar o diretório ${req.body.category}`,
-      });
-    }
-  }
-
-  try {
-    await fs.writeFile(
-      `./storage/products/${req.body.category}/${req.body.slug.toLowerCase()}.json`,
-      JSON.stringify(req.body),
-    );
-  } catch (error) {
-    res.status(500).json({
-      message: `Erro ao tentar criar o arquivo ${req.body.slug}.json em ./storage/products/${req.body.category}`,
-    });
-  }
-
-  res.status(201).json({
-    message: "Arquivo criado com sucesso.",
-  });
-};
-
-const getProducts = async (req, res) => {
-  try {
-    const folders = await fs.readdir("./storage/products", { recursive: true });
-    const files = folders.filter((folder) => folder.endsWith(".json"));
-    const data = [];
-
-    for (const file of files) {
-      const fileData = await fs.readFile(`./storage/products/${file}`, "utf-8");
-      data.push(JSON.parse(fileData));
-    }
-
-    res.json(data);
-  } catch (error) {
-    res.status(500).json({
-      message: `Erro ao tentar ler produtos: ${error}`,
-    });
-  }
-};
-
-const getProduct = async (req, res) => {
-  if (!req.query) {
-    res.status(400).json({
-      message: "Nenhuma parâmetro de pesquisa foi enviado.",
-    });
-
-    return;
-  }
-
-  const category = req.query.get("category");
-  const slug = req.query.get("slug");
-
-  if (!category || !slug) {
-    res.status(400).json({
-      message: `Os parâmetros category e slug são obrigatórios.`,
-    });
-    return;
-  }
-
-  try {
-    const file = await fs.readFile(
-      `./storage/products/${category}/${slug}.json`,
-      "utf-8",
-    );
-
-    res.json(JSON.parse(file));
-  } catch (error) {
-    res.status(400).json({
-      message: `Erro ao tentar buscar produto.`,
-    });
-  }
-};
-
 router.get("/", (req, res) => res.end("Home"));
 
-router.get("/products", getProducts);
-router.post("/products", createProduct);
-router.get("/product", getProduct);
+router.get("/products", (req, res) => {
+  try {
+    const products =
+      db
+        .prepare(
+          /*sql*/ `SELECT
+    "name", "slug", "price" FROM "products"`,
+        )
+        .all() || [];
+
+    res.status(200).json({
+      data: products,
+      message: "Produtos retornados com sucesso.",
+    });
+  } catch (error) {
+    res.status(500).json({
+      data: [],
+      message: "Houve um erro ao tentar buscar os produtos.",
+    });
+  }
+});
+
+router.post("/products", (req, res) => {
+  if (!req.body) {
+    res.status(400).json({
+      message: "Nenhum dado foi informado.",
+    });
+
+    return;
+  }
+
+  try {
+    const insert = db.prepare(/*sql*/ `INSERT OR IGNORE INTO "products"
+    ("name", "slug", "price") VALUES (?, ?, ?)`);
+
+    const products = Array.isArray(req.body) ? req.body : [req.body];
+    products.map((product) => {
+      const { name, slug, price } = req.body;
+      insert.run(name, slug, price);
+    });
+
+    res.status(201).json({
+      message:
+        products.length > 1
+          ? "Produtos criados com sucesso."
+          : "Produto criado com sucesso.",
+    });
+  } catch (error) {
+    res.status(500).json(`${error}`);
+  }
+});
+
+router.get("/product", (req, res) => {
+  if (!req.query || !req.query.get("id")) {
+    res.status(400).json({
+      message: "Nenhum id válido de usuário foi informado.",
+    });
+
+    return;
+  }
+
+  const id = req.query.get("id");
+  try {
+    const product = db
+      .prepare(/*sql*/ `SELECT * FROM "products" WHERE "id" = ?`)
+      .get(id);
+
+    if (!product) {
+      res.status(200).json({
+        data: [],
+        message: "Nenhum produto retornado.",
+      });
+
+      return;
+    }
+
+    res.status(200).json({
+      data: product,
+      message: "Produto encontrado com sucesso.",
+    });
+  } catch (error) {
+    res.status(500).json({
+      data: [],
+      message: "Houve um erro ao tentar buscar o produto informado.",
+    });
+  }
+});
 
 app.listen(3000);
 console.log(`Server ${process.env.API_BASE_URL}`);
